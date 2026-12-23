@@ -244,7 +244,23 @@
   #sync .dot.live { background: #4a9d5f; }
   #sync .dot.warn { background: #d08b2c; }
   #sync .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #homeSaved, #status { font-size: 12px; color: var(--muted); }
+  /* A bar must never change height. The message stays on one line and gives up
+     width before it wraps; the save state is an icon of fixed size. */
+  #status { font-size: 12px; color: var(--muted); white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis; max-width: 32vw; min-width: 0; }
+
+  .savechip { width: 18px; height: 18px; flex: none; display: grid; place-items: center;
+              color: var(--muted); }
+  .savechip svg { width: 15px; height: 15px; display: block; }
+  .savechip.is-idle { visibility: hidden; }     /* keeps its place */
+  .savechip.is-saved { color: #4a9d5f; }
+  .savechip.is-local { color: var(--muted); }
+  .savechip.is-error { color: #c0392b; }
+  .savechip .spin { animation: chipspin 900ms linear infinite; transform-origin: 50% 50%; }
+  @keyframes chipspin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .savechip .spin { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -266,7 +282,7 @@
     <button class="btn btn-sm" id="btnUndoHome" title="되돌리기 (Ctrl/⌘+Z)" disabled>↶</button>
     <button class="btn btn-sm" id="btnRedoHome" title="다시 실행 (Ctrl/⌘+Shift+Z)" disabled>↷</button>
     <button class="btn btn-sm" id="btnSaveHome">저장</button>
-    <span id="homeSaved"></span>
+    <span class="savechip is-idle" id="saveChipHome" role="status"></span>
     <button class="btn btn-sm" id="btnExport">내보내기</button>
     <button class="btn btn-sm" id="btnImport">가져오기</button>
   </div>
@@ -296,6 +312,7 @@
     <button class="btn btn-sm" id="btnExportPng" title="보드를 다시 그려 PNG로 저장">이미지로</button>
     <button class="btn btn-sm" id="btnCapture" title="화면에 보이는 대로 캡처 — 원격 이미지와 임베드까지 담깁니다">캡처</button>
     <button class="btn btn-sm" id="btnSave" title="저장 (Ctrl/⌘+S)">저장</button>
+    <span class="savechip is-idle" id="saveChip" role="status"></span>
     <button class="btn btn-primary btn-sm" id="btnAddImage">이미지 추가</button>
     <button class="btn btn-sm" id="btnAddNote">메모 추가</button>
   </div>
@@ -630,12 +647,20 @@ async function disconnectFolder() {
 }
 
 function scheduleSync() {
-  if (!folder) return;
+  if (!folder) { setSaveState("local"); return; }
+  setSaveState("saving");
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     writeFolder()
-      .then((ok) => notify(ok ? "폴더에 저장됨" : "저장 폴더에 닿지 않습니다 — 이 브라우저에만 저장했습니다"))
-      .catch(() => { folderStale = true; paintSync(); notify("폴더 저장 실패 — 이 브라우저에만 저장했습니다"); });
+      .then((ok) => setSaveState(
+        ok ? "saved" : "error",
+        ok ? "저장 폴더에 저장됨"
+           : "저장 폴더에 닿지 않습니다 — 이 브라우저에만 저장했습니다"))
+      .catch(() => {
+        folderStale = true;
+        paintSync();
+        setSaveState("error", "저장 폴더에 쓰지 못했습니다 — 이 브라우저에만 저장했습니다");
+      });
   }, 700);
 }
 
@@ -655,14 +680,20 @@ async function saveNow() {
     if (item && editor) { item.text = editor.value; await put("items", item); }
   }
 
-  if (!folder) { notify("이 브라우저에 저장됨"); return; }
-  notify("저장 중…");
+  if (!folder) { setSaveState("local"); return; }
+  setSaveState("saving");
   const ok = await writeFolder(true).catch(() => false);
-  notify(ok ? "폴더에 저장됨" : "폴더에 저장하지 못했습니다 — 권한을 확인해 주세요");
+  setSaveState(ok ? "saved" : "error",
+    ok ? "저장 폴더에 저장됨" : "저장 폴더에 쓰지 못했습니다 — 연결과 권한을 확인해 주세요");
 }
 
 async function writeFolder(prompt) {
-  if (!(await folderReady(!!prompt))) { folderStale = true; paintSync(); return false; }
+  if (!(await folderReady(!!prompt))) {
+    folderStale = true;
+    paintSync();
+    setSaveState("error", "저장 폴더에 닿지 않습니다 — 이 브라우저에만 저장됩니다");
+    return false;
+  }
   const boards = await all("boards");
   const items = await all("items");
   const blobs = await all("blobs");
@@ -729,11 +760,17 @@ async function reconcileFolder() {
   if (!(await folderReady(false))) {
     folderStale = true;
     paintSync();
+    setSaveState("error", "저장 폴더에 닿지 않습니다 — 이 브라우저에만 저장됩니다");
     return;             // drive absent: carry on from this browser alone
   }
 
   const snap = await readFolder();
-  if (!snap) { folderStale = true; paintSync(); return; }
+  if (!snap) {
+    folderStale = true;
+    paintSync();
+    setSaveState("error", "저장 폴더를 읽지 못했습니다 — 이 브라우저에만 저장됩니다");
+    return;
+  }
 
   if (!hasUnsyncedWork()) {
     await applySnapshot(snap);      // folder may carry edits from elsewhere
@@ -748,11 +785,11 @@ async function reconcileFolder() {
 
   if (keepLocal) {
     await writeFolder(true);
-    notify("이 브라우저 내용을 폴더에 저장했습니다");
+    setSaveState("saved", "이 브라우저 내용을 폴더에 저장했습니다");
   } else {
     await applySnapshot(snap);
     await markInSync();
-    notify("폴더 내용으로 되돌렸습니다");
+    setSaveState("saved", "폴더 내용으로 되돌렸습니다");
   }
 }
 
@@ -781,11 +818,13 @@ function paintSync() {
     return;
   }
 
+  // A handle can come back without a usable name; keep the sentence readable.
+  const named = folder && folder.name ? "'" + folder.name + "' 폴더" : "저장 폴더";
   text.textContent = !folder
     ? "저장 폴더 없음 — 이 브라우저에만 저장됩니다"
     : folderStale
-      ? "저장 폴더 '" + folder.name + "' 에 닿지 않습니다 — 변경은 이 브라우저에 저장 중입니다"
-      : "저장 폴더: " + folder.name + " — 변경할 때마다 이 폴더에 저장됩니다";
+      ? named + "에 닿지 않습니다 — 변경은 이 브라우저에 저장 중입니다"
+      : "저장 폴더: " + (folder.name || "연결됨") + " — 변경할 때마다 이 폴더에 저장됩니다";
   $("btnFolder").hidden = !!folder;
   $("btnFolderOff").hidden = !folder;
   $("btnReload").hidden = !folder;
@@ -841,17 +880,71 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 /** Transient message, shown in whichever bar the user is currently looking at. */
 function notify(text) {
-  for (const id of ["status", "homeSaved"]) {
-    const el = $(id);
-    if (!el) continue;
-    el.textContent = text || "";
-    if (text) {
-      setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 2500);
-    }
+  const el = $("status");
+  if (!el) return;
+  el.textContent = text || "";
+  el.title = text || "";
+  if (text) {
+    setTimeout(() => { if (el.textContent === text) { el.textContent = ""; el.title = ""; } }, 2500);
   }
 }
 
 const setStatus = notify;
+
+/* ---- save state ----
+   Shown as one icon of fixed size in both bars. A sentence here used to wrap on
+   a narrow window and push the bar taller every time something saved, so the
+   words moved to the tooltip and only the mark is drawn. */
+
+const SAVE_ICONS = {
+  saving: '<svg class="spin" viewBox="0 0 16 16" aria-hidden="true">' +
+    '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity=".25"/>' +
+    '<path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  saved: '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+    '<path d="M3.2 8.6l3.1 3.1L12.8 4.8" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  error: '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+    '<circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+    '<path d="M8 4.6v4.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+    '<circle cx="8" cy="11.4" r="1" fill="currentColor"/></svg>',
+};
+
+const SAVE_STATES = {
+  saving: { icon: "saving", tone: "is-saving", label: "저장 중" },
+  saved:  { icon: "saved",  tone: "is-saved",  label: "저장 폴더에 저장됨" },
+  local:  { icon: "saved",  tone: "is-local",  label: "이 브라우저에 저장됨" },
+  error:  { icon: "error",  tone: "is-error",  label: "저장되지 않음" },
+};
+
+let saveChipTimer = null;
+
+/** state: "saving" | "saved" | "local" | "error" | "idle". */
+function setSaveState(state, detail) {
+  const spec = SAVE_STATES[state];
+  clearTimeout(saveChipTimer);
+
+  for (const id of ["saveChip", "saveChipHome"]) {
+    const el = $(id);
+    if (!el) continue;
+    if (!spec) {
+      el.className = "savechip is-idle";
+      el.innerHTML = "";
+      el.removeAttribute("title");
+      el.removeAttribute("aria-label");
+      continue;
+    }
+    el.className = "savechip " + spec.tone;
+    el.innerHTML = SAVE_ICONS[spec.icon];
+    const text = detail || spec.label;
+    el.title = text;
+    el.setAttribute("aria-label", text);
+  }
+
+  // A finished state fades out; "saving" and "error" stay until something changes.
+  if (state === "saved" || state === "local") {
+    saveChipTimer = setTimeout(() => setSaveState("idle"), 2500);
+  }
+}
 
 const fmtDate = (iso) =>
   new Date(iso).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
@@ -2648,7 +2741,7 @@ window.addEventListener("hashchange", route);
   // Test seam: lets the browser suite drive sync with a real directory handle.
   window.__mb = { db, writeFolder, readFolder, applySnapshot, exportAll,
                   setFolder: (handle) => { folder = handle; paintSync(); },
-                  saveNow, undo, redo,
+                  saveNow, undo, redo, setSaveState,
                   history: () => ({ past: history.past.map((e) => e.label),
                                     future: history.future.map((e) => e.label) }),
                   state: () => ({ boardId, items, selection: [...selection], editingId }) };
