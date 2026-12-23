@@ -93,15 +93,22 @@
   #board { display: none; height: 100%; flex-direction: column; }
   #board.on { display: flex; }
   #home.off { display: none; }
+  /* The bar slides sideways rather than dropping controls or growing taller.
+     Its scrollbar is hidden so the height never changes. */
   .bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
-         border-bottom: 1px solid var(--line); background: #fff; flex: none; }
-  .bar h2 { font-size: 14px; margin: 0; font-weight: 600;
+         border-bottom: 1px solid var(--line); background: #fff; flex: none;
+         overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .bar::-webkit-scrollbar { display: none; }
+  /* The title gives up width before anything else, but never all of it. */
+  .bar h2 { font-size: 14px; margin: 0; font-weight: 600; min-width: 4.5em;
             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar .spacer { margin-left: auto; }
-  .link { font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap; }
+  .link { font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap;
+          flex: none; }
   .link:hover { color: var(--ink); }
+  @media (max-width: 920px) { .link .label { display: none; } }
   #status { font-size: 12px; color: var(--muted); }
-  .zoom { display: flex; gap: 4px; align-items: center; }
+  .zoom { display: flex; gap: 4px; align-items: center; flex: none; }
   .zoom .btn { min-width: 34px; text-align: center; }
   #btnZoomReset { min-width: 56px; font-variant-numeric: tabular-nums; }
 
@@ -119,6 +126,8 @@
   #surface.drop { box-shadow: inset 0 0 0 2px var(--ink); }
   body.capturing .bar, body.capturing .tools, body.capturing .handle,
   body.capturing .linkmark, body.capturing .remote-tag { visibility: hidden; }
+  body.capturing #scroll { scrollbar-width: none; }
+  body.capturing #scroll::-webkit-scrollbar { width: 0; height: 0; display: none; }
   body.capturing .item.sel { outline: none; }
   #marquee { position: absolute; border: 1px solid var(--ink);
              background: rgba(28,26,23,.07); pointer-events: none; z-index: 9999; }
@@ -297,7 +306,7 @@
 
 <section id="board">
   <div class="bar">
-    <a class="link" href="#/" id="backLink">← 보드 목록</a>
+    <a class="link" href="#/" id="backLink" title="보드 목록">←<span class="label"> 보드 목록</span></a>
     <h2 id="boardTitle"></h2>
     <span class="spacer"></span>
     <span id="status"></span>
@@ -2444,7 +2453,11 @@ async function captureBoardImage() {
   setSelection([]);
   stopEditing();
 
+  // Dress the page for capture before measuring anything: hiding the scrollbars
+  // changes how much of the board fits on screen, and the plan has to use that.
+  document.body.classList.add("capturing");
   const view = $("scroll");
+  void view.clientWidth;                 // settle the layout before reading it
   const box = contentBounds(28);
   const devicePx = window.devicePixelRatio || 1;
 
@@ -2474,6 +2487,7 @@ async function captureBoardImage() {
       selfBrowserSurface: "include",
     });
   } catch (err) {
+    document.body.classList.remove("capturing");
     notify(err && err.name === "NotAllowedError" ? "캡처를 취소했습니다" : "캡처를 시작하지 못했습니다");
     return;
   }
@@ -2485,7 +2499,6 @@ async function captureBoardImage() {
   if (shots > 1) notify(Math.round(target * 100) + "% 로 키워 " + shots + "번에 나눠 찍습니다…");
   zoom = target;
   applyZoom();
-  document.body.classList.add("capturing");
   await nextFrame();
 
   try {
@@ -2522,10 +2535,13 @@ async function captureBoardImage() {
 
         const surface = $("surface").getBoundingClientRect();
         const area = view.getBoundingClientRect();
+        // clientWidth/Height leave out the scrollbar gutter; the border box does not.
+        const areaRight = area.left + view.clientWidth;
+        const areaBottom = area.top + view.clientHeight;
         const left = Math.max(area.left, surface.left + box.x * zoom);
         const top = Math.max(area.top, surface.top + box.y * zoom);
-        const right = Math.min(area.right, surface.left + (box.x + box.width) * zoom);
-        const bottom = Math.min(area.bottom, surface.top + (box.y + box.height) * zoom);
+        const right = Math.min(areaRight, surface.left + (box.x + box.width) * zoom);
+        const bottom = Math.min(areaBottom, surface.top + (box.y + box.height) * zoom);
 
         if (right > left && bottom > top) {
           const sw = Math.round((right - left) * perCssPx);
